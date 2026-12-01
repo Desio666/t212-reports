@@ -20,3 +20,22 @@
 ```
 
 每天一个文件夹，文件名开头的 `HHMM` 是报告生成时的伦敦时间。手动触发的运行按实际时间命名。
+
+## 桌面自动同步（Windows）
+
+一次性安装，在 PowerShell 里运行：
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\Desktop\T212-Reports\tools\install-sync.ps1"
+```
+
+装好以后：
+
+- 每次登录 Windows 后立刻同步一次，之后电脑开着时每 20 分钟同步一次。
+- 电脑从睡眠中唤醒后，1 分钟内同步一次。
+- 刚开机网络还没连上时，会每隔几分钟自动重试。
+- 日志在 `%LOCALAPPDATA%\T212Sync\sync-log.txt`，每行开头是 `OK`（成功）、`FAIL`（失败及原因）或 `NOTE`（提示）。
+
+卸载：用同样的方式运行 `tools\uninstall-sync.ps1`。
+
+这个文件夹请当只读来看。如果手动改了某份报告，同步时会先用 git stash 把改动保存起来（不会丢失），再更新到最新版本。
