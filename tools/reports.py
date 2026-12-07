@@ -18,6 +18,15 @@ T212 报告查找与汇总脚本（云端定时任务使用；不联网，只读
       省略第 3 节实时状态表和第 5 节微课堂；这段日期内的第一份每日报告输出全文。
       内容较多时分成几部分输出，每部分开头写明“第 N 部分，共 M 部分”，用 --part 读后面的部分。
 
+  python3 tools/reports.py context <任务> [--date YYYY-MM-DD] [--part N]
+      一次输出某个任务开始时需要读的全部内容（分部分输出，规则同 digest）：
+      巡检（夜盘巡检、盘中巡检、收盘巡检都写“巡检”）：上一份每日报告全文（本次指令的起点），
+          最新周复盘的“下周参考”整节（含 6.0 下周起始有效指令），最新月复盘的“下月参考”，最新年复盘的“明年参考”。
+      夜间复盘：上一份夜间复盘全文（日期早于 --date），--date 当天的全部巡检全文，以及上面三项参考。
+      周复盘：--date 写该周周五（或最后一个交易日）。上一份周复盘的“下周参考”，该周周一到 --date 的 digest，
+          以及最新月复盘、年复盘的参考。
+      --date 不写时用伦敦时间的今天。
+
   类型：巡检（含夜盘、盘中、收盘巡检）、夜盘巡检、盘中巡检、收盘巡检、夜间复盘、日报（巡检或夜间复盘）、
         周复盘、月复盘、年复盘
   日期可写 YYYY-MM-DD、YYYY-MM 或 YYYY；只写一个日期时，表示那一天、那个月或那一年。
@@ -28,6 +37,8 @@ T212 报告查找与汇总脚本（云端定时任务使用；不联网，只读
 import os
 import re
 import sys
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PART_CHARS = 24000
@@ -45,6 +56,9 @@ PERIOD_FILES = (
 )
 # 同一天里的先后顺序：每日报告，然后周复盘，然后月复盘、年复盘
 KIND_ORDER = dict({k: 0 for k in DAILY_KINDS}, 周复盘=1, 月复盘=2, 年复盘=3)
+
+# 各类复盘里供后续任务参考的小节（按标题关键词识别）
+REF_SECTIONS = (('周复盘', '下周参考'), ('月复盘', '下月参考'), ('年复盘', '明年参考'))
 
 # digest 里省略的小节（按标题关键词识别）
 DROP_SECTIONS = dict({k: ('实盘持仓与重点候选股', '微课堂') for k in INSPECTIONS}, 夜间复盘=('一课',))
@@ -154,25 +168,26 @@ def cmd_list(args):
     print('\n'.join(r['path'] for r in found) if found else '（没有找到符合条件的报告）')
 
 
-def cmd_digest(args):
-    part = 1
-    if '--part' in args:
-        i = args.index('--part')
-        try:
-            part = int(args[i + 1])
-        except (IndexError, ValueError):
-            fail('--part 后面要写数字')
-        args = args[:i] + args[i + 2:]
-    lo, hi, kind = parse_range(args)
-    if kind is not None:
-        fail('digest 不接受类型参数')
+def read_report(r):
+    with open(os.path.join(ROOT, r['path']), encoding='utf-8') as f:
+        return f.read().strip() + '\n'
+
+
+def section(text, keyword):
+    """标题含 keyword 的那个 ## 小节（连同其中的 ### 子节）；找不到时返回 None。"""
+    for p in re.split(r'(?m)^(?=## )', text)[1:]:
+        if keyword in p.splitlines()[0]:
+            return p.strip() + '\n'
+    return None
+
+
+def digest_blocks(reports, lo, hi):
     blocks = []
     first_daily = True
-    for r in scan():
+    for r in reports:
         if not (kind_ok(r, None) and in_range(r, lo, hi)):
             continue
-        with open(os.path.join(ROOT, r['path']), encoding='utf-8') as f:
-            text = f.read().strip() + '\n'
+        text = read_report(r)
         dropped = []
         if r['kind'] in DAILY_KINDS:
             if not first_daily:
@@ -180,6 +195,10 @@ def cmd_digest(args):
             first_daily = False
         note = '（已省略：%s）' % '；'.join(dropped) if dropped else '（全文）'
         blocks.append('===== %s %s =====\n%s' % (r['path'], note, text))
+    return blocks
+
+
+def print_parts(blocks, part, title):
     if not blocks:
         print('（没有找到符合条件的报告）')
         return
@@ -194,12 +213,100 @@ def cmd_digest(args):
     if not 1 <= part <= len(parts):
         fail('只有 %d 部分' % len(parts))
     total = len(parts)
-    print('##### digest 第 %d 部分，共 %d 部分（%d 份报告）#####\n' % (part, total, len(blocks)))
+    print('##### %s 第 %d 部分，共 %d 部分（%d 段）#####\n' % (title, part, total, len(blocks)))
     print(parts[part - 1].rstrip())
     if part < total:
         print('\n##### 还有后续内容：继续运行同一条命令并加上 --part %d #####' % (part + 1))
     else:
         print('\n##### 已是最后一部分 #####')
+
+
+def pop_option(args, name, convert=str):
+    if name not in args:
+        return args, None
+    i = args.index(name)
+    try:
+        value = convert(args[i + 1])
+    except (IndexError, ValueError):
+        fail('%s 后面的值不对' % name)
+    return args[:i] + args[i + 2:], value
+
+
+def cmd_digest(args):
+    args, part = pop_option(args, '--part', int)
+    lo, hi, kind = parse_range(args)
+    if kind is not None:
+        fail('digest 不接受类型参数')
+    print_parts(digest_blocks(scan(), lo, hi), part or 1, 'digest')
+
+
+def reference_blocks(reports, skip_weekly=False):
+    blocks = []
+    for kind, keyword in REF_SECTIONS:
+        if skip_weekly and kind == '周复盘':
+            continue
+        found = [r for r in reports if r['kind'] == kind]
+        if not found:
+            blocks.append('===== 参考：还没有%s =====\n' % kind)
+            continue
+        text = read_report(found[-1])
+        sec = section(text, keyword)
+        if sec:
+            blocks.append('===== 参考：最新%s %s 的“%s”整节 =====\n%s' % (kind, found[-1]['path'], keyword, sec))
+        else:
+            blocks.append('===== 参考：最新%s %s（没有找到“%s”小节，输出全文）=====\n%s' % (
+                kind, found[-1]['path'], keyword, text))
+    return blocks
+
+
+def cmd_context(args):
+    args, part = pop_option(args, '--part', int)
+    args, date = pop_option(args, '--date')
+    if len(args) != 1:
+        fail('context 需要一个任务名')
+    task = args[0]
+    today = parse_date(date, False) if date else datetime.now(ZoneInfo('Europe/London')).strftime('%Y-%m-%d')
+    reports = scan()
+    blocks = []
+    if task in ('巡检',) + INSPECTIONS:
+        daily = [r for r in reports if r['kind'] in DAILY_KINDS]
+        if daily:
+            blocks.append('===== 上一份报告（本次指令的起点）%s（全文）=====\n%s' % (daily[-1]['path'], read_report(daily[-1])))
+        else:
+            blocks.append('===== 没有找到上一份每日报告 =====\n')
+        weekly = [r for r in reports if r['kind'] == '周复盘']
+        if daily and weekly and reports.index(weekly[-1]) > reports.index(daily[-1]):
+            blocks.append('===== 注意：最新周复盘 %s 写于上一份报告之后，它的“下周起始有效指令”（6.0）是本次的起点 =====\n'
+                          % weekly[-1]['path'])
+        blocks += reference_blocks(reports)
+    elif task == '夜间复盘':
+        prev = [r for r in reports if r['kind'] == '夜间复盘' and r['date'] < today]
+        if prev:
+            blocks.append('===== 上一份夜间复盘 %s（全文）=====\n%s' % (prev[-1]['path'], read_report(prev[-1])))
+        else:
+            blocks.append('===== 没有找到上一份夜间复盘 =====\n')
+        todays = [r for r in reports if r['kind'] in INSPECTIONS and r['date'] == today]
+        for r in todays:
+            blocks.append('===== 今天（%s）的巡检 %s（全文）=====\n%s' % (today, r['path'], read_report(r)))
+        if not todays:
+            blocks.append('===== 今天（%s）没有巡检报告存档 =====\n' % today)
+        blocks += reference_blocks(reports)
+    elif task == '周复盘':
+        friday = datetime.strptime(today, '%Y-%m-%d')
+        monday = (friday - timedelta(days=friday.weekday())).strftime('%Y-%m-%d')
+        prev = [r for r in reports if r['kind'] == '周复盘' and r['date'] < monday]
+        if prev:
+            text = read_report(prev[-1])
+            sec = section(text, '下周参考') or text
+            blocks.append('===== 上一份周复盘 %s 的“下周参考”（检查本周是否兑现）=====\n%s' % (prev[-1]['path'], sec))
+        else:
+            blocks.append('===== 没有找到上一份周复盘 =====\n')
+        week = digest_blocks(reports, monday, today)
+        blocks += week or ['===== 本周（%s 至 %s）没有每日报告 =====\n' % (monday, today)]
+        blocks += reference_blocks(reports, skip_weekly=True)
+    else:
+        fail('context 的任务名应为：巡检、夜盘巡检、盘中巡检、收盘巡检、夜间复盘或周复盘')
+    print_parts(blocks, part or 1, 'context %s' % task)
 
 
 def main():
@@ -212,6 +319,8 @@ def main():
         cmd_list(args)
     elif cmd == 'digest':
         cmd_digest(args)
+    elif cmd == 'context':
+        cmd_context(args)
     else:
         fail('未知命令：%s' % cmd)
 
