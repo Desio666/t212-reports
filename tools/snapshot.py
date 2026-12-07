@@ -40,6 +40,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+sys.dont_write_bytecode = True   # 不在仓库里留下 __pycache__
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 LON = ZoneInfo('Europe/London')
