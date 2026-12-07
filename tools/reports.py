@@ -18,7 +18,8 @@ T212 报告查找与汇总脚本（云端定时任务使用；不联网，只读
       省略第 3 节实时状态表和第 5 节微课堂；这段日期内的第一份每日报告输出全文。
       内容较多时分成几部分输出，每部分开头写明“第 N 部分，共 M 部分”，用 --part 读后面的部分。
 
-  类型：巡检、盘中巡检、收盘巡检、夜间复盘、日报（巡检或夜间复盘）、周复盘、月复盘、年复盘
+  类型：巡检（含夜盘、盘中、收盘巡检）、夜盘巡检、盘中巡检、收盘巡检、夜间复盘、日报（巡检或夜间复盘）、
+        周复盘、月复盘、年复盘
   日期可写 YYYY-MM-DD、YYYY-MM 或 YYYY；只写一个日期时，表示那一天、那个月或那一年。
 
 会搜索整个仓库（包括 YYYY-MM/ 和 YYYY/ 归档文件夹），按文件名里的日期排序，
@@ -31,25 +32,22 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PART_CHARS = 24000
 
-DAILY_KINDS = ('盘中巡检', '收盘巡检', '夜间复盘')
+INSPECTIONS = ('夜盘巡检', '盘中巡检', '收盘巡检')
+DAILY_KINDS = INSPECTIONS + ('夜间复盘',)
 ALL_KINDS = DAILY_KINDS + ('巡检', '日报', '周复盘', '月复盘', '年复盘')
 
 DAY_DIR = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-DAILY_FILE = re.compile(r'^(\d{4})-(盘中巡检|收盘巡检|夜间复盘)\.md$')
+DAILY_FILE = re.compile(r'^(\d{4})-(夜盘巡检|盘中巡检|收盘巡检|夜间复盘)\.md$')
 PERIOD_FILES = (
     ('周复盘', re.compile(r'^(\d{4}-\d{2}-\d{2})-周复盘(?:-(\d{4}))?\.md$')),
     ('月复盘', re.compile(r'^(\d{4}-\d{2})-月复盘(?:-(\d{4}))?\.md$')),
     ('年复盘', re.compile(r'^(\d{4})-年复盘(?:-(\d{4}))?\.md$')),
 )
 # 同一天里的先后顺序：每日报告，然后周复盘，然后月复盘、年复盘
-KIND_ORDER = {'盘中巡检': 0, '收盘巡检': 0, '夜间复盘': 0, '周复盘': 1, '月复盘': 2, '年复盘': 3}
+KIND_ORDER = dict({k: 0 for k in DAILY_KINDS}, 周复盘=1, 月复盘=2, 年复盘=3)
 
 # digest 里省略的小节（按标题关键词识别）
-DROP_SECTIONS = {
-    '盘中巡检': ('实盘持仓与重点候选股', '微课堂'),
-    '收盘巡检': ('实盘持仓与重点候选股', '微课堂'),
-    '夜间复盘': ('一课',),
-}
+DROP_SECTIONS = dict({k: ('实盘持仓与重点候选股', '微课堂') for k in INSPECTIONS}, 夜间复盘=('一课',))
 
 
 def fail(msg):
@@ -90,7 +88,7 @@ def kind_ok(r, kind):
     if kind == '日报':
         return r['kind'] in DAILY_KINDS
     if kind == '巡检':
-        return r['kind'] in ('盘中巡检', '收盘巡检')
+        return r['kind'] in INSPECTIONS
     return r['kind'] == kind
 
 
@@ -219,4 +217,9 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except BrokenPipeError:
+        # 输出被截断（例如接了 | head）不算错误
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(0)
