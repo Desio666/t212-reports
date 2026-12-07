@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git checkout main)",
+      "Bash(git pull --rebase origin main)",
+      "Bash(git status:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git mv:*)",
+      "Bash(git -c push.negotiate=true push origin HEAD:main)",
+      "Bash(git push origin HEAD:main)"
+    ]
+  }
+}
